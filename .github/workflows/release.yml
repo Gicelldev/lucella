@@ -1,0 +1,214 @@
+name: Release — Build & Publish Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'   # Trigger on version tags: v0.1.0, v1.0.0, etc.
+
+env:
+  CARGO_TERM_COLOR: always
+  BINARY_NAME: lucella
+
+jobs:
+  # ── Build for all platforms ─────────────────────────────────────────────────
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux x64 (most common server)
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: lucella-linux-x64
+
+          # Linux ARM64 (Raspberry Pi, AWS Graviton, etc.)
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact: lucella-linux-arm64
+            cross: true
+
+          # macOS Apple Silicon (M1/M2/M3)
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: lucella-macos-arm64
+
+          # macOS Intel
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: lucella-macos-x64
+
+          # Windows x64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: lucella-windows-x64.exe
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compilation tools (Linux ARM64)
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} --bin lucella
+
+      - name: Rename binary (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cp target/${{ matrix.target }}/release/lucella ${{ matrix.artifact }}
+          chmod +x ${{ matrix.artifact }}
+
+      - name: Rename binary (Windows)
+        if: matrix.os == 'windows-latest'
+        run: cp target/${{ matrix.target }}/release/lucella.exe ${{ matrix.artifact }}
+
+      - name: Create archive
+        run: |
+          tar czf ${{ matrix.artifact }}.tar.gz ${{ matrix.artifact }}* README.md
+        shell: bash
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.tar.gz
+
+  # ── Create GitHub Release ────────────────────────────────────────────────────
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+
+      - name: Generate checksums
+        run: |
+          cd artifacts
+          find . -name "*.tar.gz" -exec sha256sum {} \; > checksums.txt
+          cat checksums.txt
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Lucella Protocol ${{ github.ref_name }}
+          body: |
+            ## 🕯️ Lucella Protocol ${{ github.ref_name }}
+
+            *Faster than gRPC · Safer than REST · Simpler than both*
+
+            ### Quick Install (No Rust needed)
+
+            **Linux/macOS:**
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/Gicelldev/lucella/main/install.sh | sh
+            ```
+
+            **Docker:**
+            ```bash
+            docker run -p 7777:7777 -e LUCELLA_KEY="your-secret-key" gicelldev/lucella:${{ github.ref_name }}
+            ```
+
+            **npm:**
+            ```bash
+            npm install -g lucella-server
+            lucella-server serve --port 7777
+            ```
+
+            ### Downloads
+
+            | Platform | File |
+            |---|---|
+            | Linux x64 | `lucella-linux-x64.tar.gz` |
+            | Linux ARM64 | `lucella-linux-arm64.tar.gz` |
+            | macOS Apple Silicon | `lucella-macos-arm64.tar.gz` |
+            | macOS Intel | `lucella-macos-x64.tar.gz` |
+            | Windows x64 | `lucella-windows-x64.exe.tar.gz` |
+
+            ### Verify Checksums
+            ```bash
+            sha256sum -c checksums.txt
+            ```
+
+            ---
+            *Built with ❤️ by Gilang × Cella — [github.com/Gicelldev/lucella](https://github.com/Gicelldev/lucella)*
+          files: |
+            artifacts/**/*.tar.gz
+            artifacts/checksums.txt
+          draft: false
+          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+
+  # ── Publish Docker image ─────────────────────────────────────────────────────
+  docker:
+    name: Publish Docker Image
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            gicelldev/lucella
+            ghcr.io/gicelldev/lucella
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

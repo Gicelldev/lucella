@@ -1,0 +1,36 @@
+version: '3.9'
+
+services:
+  lucella:
+    image: gicelldev/lucella:latest
+    # Or build locally:
+    # build: .
+    container_name: lucella-server
+    restart: unless-stopped
+    ports:
+      - "7777:7777"
+    environment:
+      # REQUIRED: set your own secret key (min 16 chars)
+      LUCELLA_KEY: "change-this-to-your-secret-key-min-32-chars"
+      LUCELLA_HOST: "0.0.0.0"
+      LUCELLA_PORT: "7777"
+      LUCELLA_MAX_CONNECTIONS: "10000"
+      LUCELLA_MAX_RPS: "1000"
+      LUCELLA_DEBUG: "false"
+    healthcheck:
+      test: ["CMD", "lucella", "check", "--host", "127.0.0.1", "--port", "7777"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+# Optional: run with nginx reverse proxy + TLS
+  # nginx:
+  #   image: nginx:alpine
+  #   ports:
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx.conf:/etc/nginx/nginx.conf:ro
+  #     - ./certs:/etc/nginx/certs:ro
+  #   depends_on:
+  #     - lucella
